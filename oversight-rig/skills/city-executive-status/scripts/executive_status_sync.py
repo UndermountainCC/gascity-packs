@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import hashlib
 import html
+import json
 import os
 import pathlib
 import re
@@ -46,6 +47,21 @@ DEFAULT_STALE_AFTER = dt.timedelta(hours=48)
 DEFAULT_MAX_PUBLISH_LENGTH = 3500
 MAX_INPUT_BYTES = 64 * 1024
 PUBLISH_PLACEHOLDERS = frozenset({"body_file", "title"})
+OKF_CONCEPT_TYPE = "ProjectStatus"
+OKF_RESERVED_OWNERS = frozenset({"index", "log"})
+OKF_LOG_INTRO = (
+    "Creation and health-change entries are dated by the owner's input;\n"
+    "deprecations and returns are dated by the sync that found them."
+)
+OKF_BUNDLE_DESCRIPTION = (
+    "Current status of each portfolio project, one concept per project owner, "
+    "rendered mechanically from the owners' executive-status inputs."
+)
+# Characters PyYAML's reader accepts unescaped, minus the ones it folds as line
+# breaks inside a double-quoted scalar.
+YAML_PRINTABLE = re.compile(
+    "[\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]"
+)
 
 
 class Status(NamedTuple):
@@ -69,6 +85,18 @@ class SyncConfig(NamedTuple):
     max_publish_length: int
     publish_timeout: float
     expected_owners: set[str]
+    kb_dir: pathlib.Path | None = None
+
+
+class ProjectConcept(NamedTuple):
+    """The fields of one projects/<owner>.md concept that the sync reads back."""
+
+    owner: str
+    title: str
+    health: str
+    status: str
+    generated_at: str
+    text: str
 
 
 def parse_fields(text: str) -> dict[str, str]:
@@ -370,6 +398,344 @@ def write_if_changed(path: pathlib.Path, content: str) -> bool:
     return True
 
 
+def yaml_quote(value: str) -> str:
+    """Return a double-quoted scalar that YAML and JSON both parse to value."""
+    parts = ['"']
+    for char in value:
+        if char in '"\\':
+            parts.append("\\" + char)
+        elif YAML_PRINTABLE.fullmatch(char):
+            parts.append(char)
+        else:
+            parts.append(f"\\u{ord(char):04x}")
+    parts.append('"')
+    return "".join(parts)
+
+
+def okf_inline(value: str) -> str:
+    """Escape owner text for an OKF body.
+
+    Owner prose must not create links (W115) or footnotes (W108) and must not
+    open a heading, quote, list, code span, or code fence. Backslash escapes
+    keep those characters visible as written; inline emphasis is left alone,
+    as in the brief.
+    """
+    text = html.escape(value, quote=False).replace("\r", " ").replace("\n", " ")
+    text = re.sub(r"([\\\[\]()^`])", r"\\\1", text)
+    return re.sub(r"^([#>*+=~|-])", r"\\\1", text)
+
+
+def okf_timestamp(value: dt.datetime) -> str:
+    return value.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def render_concept(status: Status, *, deprecated: bool = False) -> str:
+    owner = status.owner
+    return "\n".join(
+        [
+            "---",
+            f"type: {OKF_CONCEPT_TYPE}",
+            f"title: {yaml_quote(status.project)}",
+            f"description: {yaml_quote(status.current)}",
+            "tags: [executive-status]",
+            f"status: {'deprecated' if deprecated else 'stable'}",
+            f"x-gc-health: {yaml_quote(status.health)}",
+            "generated: { by: "
+            + yaml_quote(f"agent:{owner}")
+            + ", at: "
+            + yaml_quote(okf_timestamp(status.updated))
+            + " }",
+            "sources:",
+            "  - id: status-input",
+            f"    resource: {yaml_quote(f'status-input:{owner}')}",
+            f"    title: {yaml_quote(f'Executive-status input from {owner}')}",
+            "---",
+            "",
+            "# Current",
+            "",
+            okf_inline(status.current),
+            "",
+            "# Next",
+            "",
+            okf_inline(status.next_step),
+            "",
+            "# Risk",
+            "",
+            okf_inline(status.risk),
+            "",
+        ]
+    )
+
+
+def frontmatter_value(text: str, key: str) -> str | None:
+    lines = text.split("\n")
+    if not lines or lines[0] != "---":
+        return None
+    prefix = f"{key}: "
+    for line in lines[1:]:
+        if line == "---":
+            return None
+        if line.startswith(prefix):
+            return line[len(prefix) :]
+    return None
+
+
+def read_concept(path: pathlib.Path) -> ProjectConcept:
+    """Read back a concept this script wrote; refuse anything else."""
+    if path.is_symlink():
+        raise ValueError(f"{path}: symbolic links are not allowed in the bundle")
+    text = path.read_text(encoding="utf-8")
+    try:
+        if frontmatter_value(text, "type") != OKF_CONCEPT_TYPE:
+            raise ValueError("not a ProjectStatus concept")
+        title = json.loads(frontmatter_value(text, "title") or "")
+        health = json.loads(frontmatter_value(text, "x-gc-health") or "")
+        status = frontmatter_value(text, "status") or ""
+        generated = frontmatter_value(text, "generated") or ""
+        match = re.search(r', at: "([^"]+)" \}$', generated)
+        if not match or status not in {"stable", "deprecated"}:
+            raise ValueError("missing status or generated.at")
+    except ValueError as exc:
+        raise ValueError(
+            f"{path}: not a concept written by this script ({exc}); "
+            "refusing to overwrite it"
+        ) from exc
+    return ProjectConcept(path.stem, title, health, status, match.group(1), text)
+
+
+def deprecate_concept(concept: ProjectConcept) -> str:
+    head, separator, body = concept.text.partition("\n---\n")
+    head = head.replace("\nstatus: stable\n", "\nstatus: deprecated\n", 1)
+    return head + separator + body
+
+
+def index_entry(concept: ProjectConcept, target: str) -> str:
+    detail = (
+        "deprecated: status input removed"
+        if concept.status == "deprecated"
+        else concept.health
+    )
+    return (
+        f"* [{okf_inline(concept.title)}]({target}) - {detail} "
+        f"({concept.generated_at[:10]})"
+    )
+
+
+def render_root_index(title: str, concepts: list[ProjectConcept]) -> str:
+    lines = [
+        "---",
+        'okf_version: "0.3"',
+        f"title: {yaml_quote(title)}",
+        f"description: {yaml_quote(OKF_BUNDLE_DESCRIPTION)}",
+        "---",
+        "",
+        "# Projects",
+        "",
+        "Newest update first. Deprecated projects stay listed, marked as such.",
+        "",
+    ]
+    lines.extend(
+        index_entry(concept, f"projects/{concept.owner}.md") for concept in concepts
+    )
+    lines.extend(
+        [
+            "",
+            "# Folders",
+            "",
+            "* [projects](projects/) - one concept per project owner",
+            "* [log](log.md) - history of the project statuses",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_projects_index(concepts: list[ProjectConcept]) -> str:
+    lines = ["# Projects", ""]
+    lines.extend(index_entry(concept, f"{concept.owner}.md") for concept in concepts)
+    lines.append("")
+    return "\n".join(lines)
+
+
+def log_link(concept: ProjectConcept) -> str:
+    return f"[{okf_inline(concept.title)}](projects/{concept.owner}.md)"
+
+
+def parse_log(text: str) -> tuple[list[str], dict[str, list[str]]]:
+    header: list[str] = []
+    sections: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    for line in text.rstrip("\n").split("\n"):
+        if line.startswith("## "):
+            heading = line[3:].strip()
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", heading) or heading in sections:
+                raise ValueError(
+                    f"log.md has an unexpected heading {heading!r}; "
+                    "refusing to rewrite it"
+                )
+            current = sections[heading] = []
+        elif current is None:
+            header.append(line)
+        elif line.strip():
+            current.append(line)
+    return header, sections
+
+
+def render_log(
+    existing: str | None, title: str, entries: list[tuple[str, str]]
+) -> str | None:
+    """Insert (date, entry) pairs into log.md, newest date first."""
+    if existing is not None and not entries:
+        return None
+    if existing is None:
+        header = [f"# {okf_inline(title)} log", "", *OKF_LOG_INTRO.split("\n"), ""]
+        sections: dict[str, list[str]] = {}
+    else:
+        header, sections = parse_log(existing)
+    for date, entry in reversed(entries):
+        sections.setdefault(date, []).insert(0, entry)
+    lines = list(header)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    lines.append("")
+    for date in sorted(sections, reverse=True):
+        lines.extend([f"## {date}", *sections[date], ""])
+    return "\n".join(lines)
+
+
+def validate_kb_dir(
+    kb_dir: pathlib.Path, input_dir: pathlib.Path, output: pathlib.Path
+) -> None:
+    """Keep the bundle apart from the inputs and the brief, which are not concepts."""
+    kb = kb_dir.resolve()
+    inputs = input_dir.resolve()
+    if kb == inputs or inputs.is_relative_to(kb) or kb.is_relative_to(inputs):
+        raise ValueError("EXECUTIVE_STATUS_KB_DIR must not overlap the input directory")
+    if output.resolve().is_relative_to(kb):
+        raise ValueError("EXECUTIVE_STATUS_KB_DIR must not contain the brief")
+
+
+def render_bundle(
+    kb_dir: pathlib.Path,
+    statuses: list[Status],
+    input_stems: set[str],
+    now: dt.datetime,
+    *,
+    title: str,
+) -> dict[pathlib.Path, str]:
+    """Render every bundle file that differs from disk, without writing."""
+    projects = kb_dir / "projects"
+    reserved = sorted(OKF_RESERVED_OWNERS & {status.owner for status in statuses})
+    if reserved:
+        raise ValueError(f"owner name(s) reserved in the bundle: {', '.join(reserved)}")
+    previous: dict[str, ProjectConcept] = {}
+    if projects.is_dir():
+        for path in sorted(projects.glob("*.md")):
+            if path.name != "index.md":
+                previous[path.stem] = read_concept(path)
+
+    sync_date = now.astimezone(dt.timezone.utc).strftime("%Y-%m-%d")
+    files: dict[pathlib.Path, str] = {}
+    concepts: dict[str, ProjectConcept] = {}
+    entries: list[tuple[str, str]] = []
+    for status in sorted(statuses, key=lambda item: item.owner):
+        text = render_concept(status)
+        concept = ProjectConcept(
+            status.owner,
+            status.project,
+            status.health,
+            "stable",
+            okf_timestamp(status.updated),
+            text,
+        )
+        concepts[status.owner] = concept
+        files[projects / f"{status.owner}.md"] = text
+        date = concept.generated_at[:10]
+        before = previous.get(status.owner)
+        if before is None:
+            entries.append(
+                (
+                    date,
+                    f"* **Creation**: {log_link(concept)} started reporting, "
+                    f"{status.health}.",
+                )
+            )
+        elif before.status == "deprecated":
+            entries.append(
+                (
+                    sync_date,
+                    f"* **Update**: {log_link(concept)} is reporting again, "
+                    f"{status.health}.",
+                )
+            )
+        elif before.health != status.health:
+            entries.append(
+                (
+                    date,
+                    f"* **Update**: {log_link(concept)} health changed from "
+                    f"{before.health} to {status.health}.",
+                )
+            )
+    for owner, before in previous.items():
+        if owner in concepts:
+            continue
+        if owner in input_stems or before.status == "deprecated":
+            # A malformed input keeps its previous concept; a deprecated
+            # concept is never deprecated twice.
+            concepts[owner] = before
+            continue
+        concept = before._replace(status="deprecated", text=deprecate_concept(before))
+        concepts[owner] = concept
+        files[projects / f"{owner}.md"] = concept.text
+        entries.append(
+            (
+                sync_date,
+                f"* **Deprecation**: {log_link(concept)}: "
+                "the owner's status input was removed.",
+            )
+        )
+
+    ordered = sorted(
+        concepts.values(),
+        key=lambda item: (item.generated_at, item.owner),
+        reverse=True,
+    )
+    files[kb_dir / "index.md"] = render_root_index(title, ordered)
+    files[projects / "index.md"] = render_projects_index(ordered)
+    log_path = kb_dir / "log.md"
+    try:
+        existing_log: str | None = log_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        existing_log = None
+    log_text = render_log(existing_log, title, entries)
+    if log_text is not None:
+        files[log_path] = log_text
+
+    changed: dict[pathlib.Path, str] = {}
+    for path, content in files.items():
+        try:
+            if path.read_text(encoding="utf-8") == content:
+                continue
+        except FileNotFoundError:
+            pass
+        changed[path] = content
+    return changed
+
+
+def sync_bundle(
+    kb_dir: pathlib.Path,
+    statuses: list[Status],
+    input_stems: set[str],
+    now: dt.datetime,
+    *,
+    title: str,
+) -> int:
+    changed = render_bundle(kb_dir, statuses, input_stems, now, title=title)
+    for path, content in changed.items():
+        write_if_changed(path, content)
+    return len(changed)
+
+
 def build_publish_command(
     template: str, *, body_file: pathlib.Path, title: str
 ) -> list[str]:
@@ -447,6 +813,10 @@ def load_config() -> SyncConfig:
         )
     )
     publish_timeout = float(os.environ.get("EXECUTIVE_STATUS_PUBLISH_TIMEOUT", "90"))
+    raw_kb_dir = os.environ.get("EXECUTIVE_STATUS_KB_DIR", "").strip()
+    kb_dir = pathlib.Path(raw_kb_dir) if raw_kb_dir else None
+    if kb_dir is not None:
+        validate_kb_dir(kb_dir, input_dir, output)
     if stale_after <= dt.timedelta(0):
         raise ValueError("EXECUTIVE_STATUS_STALE_HOURS must be positive")
     if max_length < 200:
@@ -466,6 +836,7 @@ def load_config() -> SyncConfig:
         expected_owners=expected_owners(
             os.environ.get("EXECUTIVE_STATUS_EXPECTED_OWNERS", "")
         ),
+        kb_dir=kb_dir,
     )
 
 
@@ -513,21 +884,43 @@ def run_sync(args: argparse.Namespace, config: SyncConfig) -> int:
         stale_after=config.stale_after,
         max_length=config.max_publish_length,
     )
+    input_stems = {path.stem for path in config.input_dir.glob("*.md")}
     if args.dry_run:
         print(brief)
         print("\n--- Publish preview ---\n")
         print(summary)
+        if config.kb_dir is not None:
+            pending = render_bundle(
+                config.kb_dir, statuses, input_stems, now, title=config.title
+            )
+            print("\n--- Knowledge bundle preview ---\n")
+            for path in sorted(pending):
+                print(f"would write {path.relative_to(config.kb_dir).as_posix()}")
         return 1 if errors else 0
 
     changed = write_if_changed(config.output, brief)
+    kb_event = ""
+    kb_failed = False
+    if config.kb_dir is not None:
+        try:
+            kb_changed = sync_bundle(
+                config.kb_dir, statuses, input_stems, now, title=config.title
+            )
+            kb_event = f" kb_changed={kb_changed}"
+        except (OSError, ValueError) as exc:
+            kb_failed = True
+            kb_event = " kb_changed=error"
+            print(f"ERROR: knowledge bundle: {exc}", file=sys.stderr)
+            log(config.audit_log, f"kb_error={exc}")
     published = publish_if_changed(config, summary, disabled=args.no_publish)
     event = (
         f"reporting={len(statuses)} missing={len(missing)} errors={len(errors)} "
         f"brief_changed={str(changed).lower()} published={str(published).lower()}"
+        f"{kb_event}"
     )
     log(config.audit_log, event)
     print(event)
-    return 1 if errors else 0
+    return 1 if errors or kb_failed else 0
 
 
 def main() -> int:
