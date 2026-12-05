@@ -1,5 +1,11 @@
 [order]
-description = "Nudge every project-lead to run a triage tick. Cooldown sets the cadence."
+description = "Nudge every project-lead to run a triage tick, unless it is waiting on events and was active and ticked recently. Cooldown sets the cadence."
+# Skip rule (see nudge-project-leads.sh): a lead with an open `gc session wait`
+# that was active under PATROL_SKIP_RECENT_MIN (15) minutes ago and was ticked
+# under PATROL_MAX_GAP_MIN (60) minutes ago is skipped, because gc wakes it
+# when its waits land. Any gc/jq error, or a missing signal, ticks. To change
+# the windows, prefix exec with them, e.g.
+#   exec = "PATROL_SKIP_RECENT_MIN=30 PATROL_MAX_GAP_MIN=120 bash $GC_PACK_DIR/assets/scripts/nudge-project-leads.sh"
 # City-scoped: nudge-project-leads.sh enumerates every active project-lead
 # session city-wide (`gc session list` filtered on template + state, no rig
 # filter), so it already covers the whole city in one run. Left unscoped, each
