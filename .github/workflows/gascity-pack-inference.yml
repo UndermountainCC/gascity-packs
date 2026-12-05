@@ -72,7 +72,7 @@ env:
 jobs:
   supported-pack-formulas:
     name: supported pack formula inference gates
-    runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 360
 
     steps:
