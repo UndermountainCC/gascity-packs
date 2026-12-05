@@ -408,8 +408,8 @@ def test_supported_pack_nightly_workflow_uses_manifold_shape_and_pack_matrix() -
     assert "model-smoke)" in workflow
     assert "superpowers|compound-engineering|gstack|bmad)" in workflow
     assert "max-parallel: 2" in workflow
-    assert "runs-on: blacksmith-2vcpu-ubuntu-2404" in workflow
-    assert "runs-on: blacksmith-32vcpu-ubuntu-2404" in workflow
+    assert "runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }}" in workflow
+    assert "runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-latest' }}" in workflow
     assert "GATE_TIMEOUT: ${{ github.event.inputs.timeout || matrix.gate_timeout }}" in workflow
     assert '--timeout "$GATE_TIMEOUT"' in workflow
     assert 'DOLT_VERSION: "2.6.0"' in workflow
@@ -463,7 +463,7 @@ def test_dispatch_inference_workflow_is_manual_or_external_only() -> None:
     assert "\n  schedule:" not in workflow
     assert "\n  pull_request:" not in workflow
     assert "\n  push:" not in workflow
-    assert "runs-on: blacksmith-32vcpu-ubuntu-2404" in workflow
+    assert "runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-latest' }}" in workflow
     assert 'DOLT_VERSION: "2.6.0"' in workflow
     assert "BD_VERSION" not in workflow
     assert 'go-version: "1.26.10"' in workflow
@@ -476,9 +476,9 @@ def test_dispatch_inference_workflow_is_manual_or_external_only() -> None:
 
 def test_ci_workflows_use_blacksmith_runner_labels() -> None:
     expected = {
-        ".github/workflows/ci.yml": "runs-on: blacksmith-32vcpu-ubuntu-2404",
-        ".github/workflows/codeql.yml": "runs-on: blacksmith-32vcpu-ubuntu-2404",
-        ".github/workflows/pack-release-compatibility.yml": "runs-on: blacksmith-32vcpu-ubuntu-2404",
+        ".github/workflows/ci.yml": "runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-latest' }}",
+        ".github/workflows/codeql.yml": "runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-latest' }}",
+        ".github/workflows/pack-release-compatibility.yml": "runs-on: ${{ github.repository_owner == 'gastownhall' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-latest' }}",
     }
 
     for relative_path, marker in expected.items():
