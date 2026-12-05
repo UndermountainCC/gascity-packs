@@ -65,6 +65,17 @@ bundled environment, input, and order examples rather than inventing new formats
 7. Stagger the request and aggregation schedules so owners have a composition
    window. Use the examples under `assets/orders/` as starting points.
 
+## Optionally keep an OKF bundle
+
+Set `EXECUTIVE_STATUS_KB_DIR` to a directory of its own to also maintain an
+Open Knowledge Format v0.3 bundle: one `ProjectStatus` concept per owner, an
+index, and a log of creations, health changes, and deprecations. It is off by
+default, and leaving it unset changes nothing. The bundle uses the same input
+files and the same boundary: concepts carry the owner's words, escaped, and
+never an inferred health or a human `verified` record. Read the bundle section
+of [references/configuration.md](references/configuration.md) before enabling
+it.
+
 ## Interpret failures
 
 - A malformed input is reported by filename and makes the sync exit nonzero;
@@ -83,4 +94,6 @@ Run all unit, integration, end-to-end, package-completeness, and scrub tests:
 python3 -m unittest discover -s tests -v
 ```
 
-Then validate the skill structure with the `skill-creator` validator.
+Set `OKF_VALIDATOR` to the OKF reference `validate.py` to also check every
+bundle state the tests produce with `--strict`. Then validate the skill
+structure with the `skill-creator` validator.

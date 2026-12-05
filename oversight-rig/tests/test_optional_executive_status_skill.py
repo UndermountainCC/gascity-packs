@@ -18,6 +18,7 @@ EXPECTED_SKILL_FILES = {
     "scripts/request_status_updates.py",
     "tests/test_end_to_end.py",
     "tests/test_executive_status_sync.py",
+    "tests/test_okf_bundle.py",
     "tests/test_request_status_updates.py",
     "tests/test_skill_package.py",
 }

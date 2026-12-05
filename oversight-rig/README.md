@@ -43,7 +43,8 @@ The project-lead writes a rollup bead labeled `severity:escalate`. A scheduled o
 The `city-executive-status` skill packages the shareable workflow for requesting
 structured project-owner updates, validating them, and writing one concise
 portfolio brief. It can optionally publish a content-hash-deduplicated summary
-through a deployment-specific adapter.
+through a deployment-specific adapter. It can also keep an OKF v0.3
+project-status bundle (`EXECUTIVE_STATUS_KB_DIR`, off by default).
 
 Importing this pack exposes the skill but does not activate its example
 schedules or write to a vault. The only active pack orders remain
