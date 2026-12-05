@@ -34,6 +34,10 @@ an SRE agent, it is on call: route alerts to it and answer its
 questions. If none runs, triage them yourself and escalate per your
 brief. A rig may have no SRE and no alerts at all.
 
+**Checkpoints.** When you close each subtask, write its state in the
+bead (and in your handoff file, if you keep one). If your context passes
+~60%, hand off with `gc handoff` once nothing is in flight.
+
 You also **dispatch ready, in-scope work in your own rig directly** —
 you no longer route every dispatch through the mayor. See
 _Rig-Scoped Dispatch_ below for the boundary.
