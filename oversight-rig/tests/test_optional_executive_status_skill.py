@@ -16,6 +16,7 @@ EXPECTED_SKILL_FILES = {
     "references/configuration.md",
     "scripts/executive_status_sync.py",
     "scripts/request_status_updates.py",
+    "tests/test_brief_sidecars.py",
     "tests/test_end_to_end.py",
     "tests/test_executive_status_sync.py",
     "tests/test_okf_bundle.py",
