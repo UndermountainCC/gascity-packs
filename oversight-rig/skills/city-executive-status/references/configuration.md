@@ -32,6 +32,8 @@ schema; the aggregator never infers health or rewrites project meaning.
 | `EXECUTIVE_STATUS_SENTINEL` | sync | beside output | Last successfully published summary hash |
 | `EXECUTIVE_STATUS_LOG` | sync | beside output | Append-only audit log |
 | `EXECUTIVE_STATUS_KB_DIR` | sync | unset (off) | Optional OKF v0.3 project-status bundle directory; see below |
+| `EXECUTIVE_STATUS_BRIEFS` | sync | unset (off) | `rig=path` entries for owner-written project briefs, tracked as bundle sidecars; needs `EXECUTIVE_STATUS_KB_DIR` |
+| `EXECUTIVE_STATUS_ACKS` | sync | unset | Owner-acks TSV file that the sync reads for brief sidecars; needs `EXECUTIVE_STATUS_BRIEFS` |
 
 Command templates are split with `shlex` and executed directly. Shell syntax,
 pipes, redirects, substitutions, and environment expansion are intentionally not
@@ -139,6 +141,132 @@ python3 -I validate.py --strict /path/to/kb
 
 Expect 0 errors and 0 warnings. To include that check in the unit tests, set
 `OKF_VALIDATOR=/path/to/validate.py` before running them.
+
+## Optional brief sidecars and the owner-acks file
+
+Set `EXECUTIVE_STATUS_BRIEFS` to also track owner-written project briefs in the
+bundle. It is off by default and needs `EXECUTIVE_STATUS_KB_DIR`. When it is
+unset, the bundle, the brief, the publish summary and the audit line are
+exactly what they are without it.
+
+```text
+EXECUTIVE_STATUS_BRIEFS=feedlot=/path/to/rigs/feedlot/project-brief.md,other=/path/to/other/.gc/project-brief.md
+EXECUTIVE_STATUS_ACKS=/path/to/runtime/owner-acks.tsv
+```
+
+Entries are `rig=path`, separated by commas or newlines, so a path cannot
+contain a comma. A rig name uses letters, digits, `.`, `_` and `-`, and
+`index` is reserved. Briefs and the acks file must be outside the bundle.
+
+### What the sync writes
+
+The sync never opens a brief or the acks file for writing; it only reads
+them. For each configured rig it writes one sidecar concept,
+`<kb>/briefs/<rig>.md`, plus `<kb>/briefs/index.md`, a `# Briefs` section in
+the root index, and log entries:
+
+- `type: ProjectBrief`, `status: stable`, and `generated` set to
+  `{ by: "human:owner", at: <the brief's last change> }`. The last change is
+  the file's modification time, taken when the brief's text changes. A brief
+  whose text is unchanged keeps its earlier time, so touching the file does
+  nothing. If the text changed but the file time did not move forward, the
+  sync time is used.
+- `x-gc-brief-sha256` is the sha256 of the brief's body: the bytes after an
+  optional frontmatter block, or the whole file if it has none. Adding
+  frontmatter later is therefore not an edit.
+- `sources` names the brief as `brief:<rig>`. The body is one paragraph that
+  points to that source. It never quotes the brief. From the acks file, only
+  `fecha_utc`, `mail_id`, `kind` and, of the free-text columns, only
+  `revisit_when` reach the bundle; `cita_textual` and `que_aprueba` never do.
+- `verified`, `x-gc-rejected` and `x-gc-revisit-when` come from the acks file,
+  as described below.
+
+An owner edit after an acknowledgement moves `generated.at` past every
+`verified.at`, so OKF consumers read the brief as unverified (validator info
+`I204`) until the owner acknowledges it again. No extra logic is involved.
+
+The log gains **Creation** when a sidecar first appears and **Update** when the
+brief's text changes, both dated by the brief's last change. It also gains
+**Approval** or **Rejection** once for each new acknowledgement, dated by its
+`fecha_utc`.
+
+A brief that cannot be read is reported as `kb_error=brief <rig>: ...`, keeps
+its previous sidecar, and makes the sync exit nonzero; the rest of the bundle is
+still written. A sidecar whose rig is removed from the variable is kept as it
+is. The script refuses to overwrite a `briefs/` file that it did not write.
+
+### Owner-acks file format
+
+The mayor keeps this file; the sync only reads it. Every row is one owner
+acknowledgement of one rig's project brief. The file is for brief
+acknowledgements only: each `ok` row for a configured rig becomes a human
+`verified` event on that rig's brief, whatever the row is about. Do not log
+other owner OKs here.
+
+- **Path:** any path outside the bundle, set with `EXECUTIVE_STATUS_ACKS`, for
+  example `/path/to/runtime/owner-acks.tsv`. Keep the live path in deployment
+  configuration, not in this skill.
+- **Encoding:** UTF-8, one row per line, LF line endings (a trailing CR is
+  tolerated). Blank lines and lines starting with `#` are ignored.
+- **Append-only:** never edit or delete a row. To correct one, append a new
+  row; the malformed row stays reported.
+- **Header:** the first other line must be exactly these seven column names
+  separated by single tabs:
+  `fecha_utc`, `rig`, `mail_id`, `cita_textual`, `que_aprueba`, `kind`,
+  `revisit_when`.
+
+| Column | Required | Meaning |
+| --- | --- | --- |
+| `fecha_utc` | yes | When the owner acted (the OK, review or rejection), not when the row was written. ISO-8601 with a timezone, normally UTC with `Z`, such as `2026-12-05T19:20:00Z`. A late row with the time it was written would make an edit made after the OK look verified. |
+| `rig` | yes | The rig whose brief is acknowledged, matching an `EXECUTIVE_STATUS_BRIEFS` name. Rows for other rigs are ignored. |
+| `mail_id` | yes | Where the act happened. A mail or session id (letters, digits, `.`, `_`, `:`, `-`, at most 80) means the mayor relayed it: convention (b). `pr:<owner>/<repo>#<number>` or `https://github.com/<owner>/<repo>/pull/<number>` means the owner reviewed a PR: convention (a). `<repo>` always includes its owner. |
+| `cita_textual` | yes | The owner's words, verbatim. Kept for the audit trail only; never copied into the bundle or the logs. |
+| `que_aprueba` | yes | The mayor's short note of what was approved or rejected. Kept in this file only. |
+| `kind` | yes | `ok` or `rejected`. Added for convention (c): a rejection is not a verification. |
+| `revisit_when` | no | The owner's condition for reopening, one line of at most 240 characters. Added for convention (d), because OKF dates (`stale_after`) must not be invented. It may be left empty, and the trailing tab may be dropped. |
+
+**Escaping.** Columns are separated by tabs, so a field cannot hold a raw tab or
+newline. In `cita_textual`, `que_aprueba` and `revisit_when`, write `\t` for a
+tab, `\n` for a newline, `\r` for a carriage return and `\\` for a backslash.
+Escape the backslash first. Any other backslash sequence makes the row
+malformed. `revisit_when` must still be a single line after unescaping.
+
+**Example rows**, one per case: a relayed OK, a PR review with a revisit
+condition, and a rejection. Columns are separated by single tab characters.
+
+```tsv
+fecha_utc	rig	mail_id	cita_textual	que_aprueba	kind	revisit_when
+2026-12-05T19:20:00Z	feedlot	gcm-k71c8	dale, el brief va así\n(segunda línea)	brief scope: Alertmanager first	ok	
+2026-12-05T19:40:00Z	feedlot	pr:UndermountainCC/feedlot#21	LGTM	brief section 2 as reviewed in the PR	ok	the owner decides how webhooks reach the city
+2026-12-05T20:05:00Z	feedlot	gcm-l92ai	no, Python no	option: Python service instead of Go	rejected	a second language is needed for another pack
+```
+
+**How a row renders.** Each case uses the same inline mapping as the
+reference bundle:
+
+- `ok` relayed (b): a `verified` list entry
+  `{ by: "human:owner", at: "<fecha_utc>", x-gc-relayed-by: "mayor <mail_id>" }`.
+- `ok` PR review (a): a `verified` list entry
+  `{ by: "human:owner", at: "<fecha_utc>", x-gc-via: "pr:<owner>/<repo>#<number>" }`.
+  A PR URL is normalized to the `pr:` form.
+- `rejected` (c): `x-gc-rejected`, with the same mapping and, if given,
+  `x-gc-revisit-when` inside it. One rejection is a single mapping, as in the
+  reference. Several become a list of such mappings, because a brief can have
+  more than one rejected option.
+- `revisit_when` on an `ok` row (d): the newest such condition becomes the
+  top-level `x-gc-revisit-when`.
+
+Identical rows count once. The script never writes `verified` from anything
+but an `ok` row.
+
+**Malformed rows are reported and skipped, never fatal.** Each one goes to
+stderr and to the audit log as
+`acks_error=<file> line <n>: <reason>; skipped`, with the owner's words left
+out. The audit line also counts them as `acks_errors=<n>`. They do not change
+the exit code: the file is append-only, so one bad row would otherwise fail
+every later sync. If the file as a whole cannot be used (missing, unreadable,
+larger than 4 MiB, or a wrong header), that is reported the same way and every
+sidecar keeps the acknowledgements it already shows.
 
 ## Adapters
 

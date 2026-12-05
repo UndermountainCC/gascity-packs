@@ -76,6 +76,14 @@ never an inferred health or a human `verified` record. Read the bundle section
 of [references/configuration.md](references/configuration.md) before enabling
 it.
 
+To track owner-written project briefs in the same bundle, set
+`EXECUTIVE_STATUS_BRIEFS` and, optionally, `EXECUTIVE_STATUS_ACKS`, the
+append-only owner-acks file that the mayor keeps. Each brief gets a
+`ProjectBrief` sidecar with the brief's hash and the owner's
+acknowledgements. The sidecar never quotes the brief, and the script never
+writes the brief or the acks file. The file format is specified in the same
+reference.
+
 ## Interpret failures
 
 - A malformed input is reported by filename and makes the sync exit nonzero;
