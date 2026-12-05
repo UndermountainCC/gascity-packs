@@ -34,6 +34,7 @@ The project-lead writes a rollup bead labeled `severity:escalate`. A scheduled o
 
 - `agents/project-lead/` — the role (agent config, prompt template, and a `project-brief.template.md` to copy per rig)
 - `orders/` — `patrol-project-leads` (triage cadence) and `escalate-rollups` (deterministic delivery)
+  - `patrol-project-leads` skips a lead's tick when the lead already has an open `gc session wait`, was active in the last 15 min, and was ticked in the last 60 min: gc wakes it when the waits land. No lead goes over 60 min without a tick, because waits are canceled when a session restarts. Errors always tick. Override with `PATROL_SKIP_RECENT_MIN` / `PATROL_MAX_GAP_MIN` on the order's exec line; per-lead tick times live in `<city>/.gc/runtime/patrol-project-leads/` (or `PATROL_STATE_DIR`).
 - `assets/scripts/` — the delivery script and a rig→channel resolver
 - `skills/city-executive-status/` — an optional workflow for maintaining an Obsidian-compatible portfolio brief from project-owner updates
 
