@@ -404,7 +404,15 @@ def test_supported_pack_nightly_workflow_uses_manifold_shape_and_pack_matrix() -
     assert "github.event.inputs.gate == matrix.gate" not in workflow
     assert "run_gate=true" in workflow
     assert "if: steps.subset.outputs.run_gate == 'true'" in workflow
-    assert "if: always() && steps.subset.outputs.run_gate == 'true'" in workflow
+    assert "if: always() && steps.subset.outputs.run_gate == 'true' && steps.llm.outputs.run_llm == 'true'" in workflow
+    # Outside gastownhall a missing OLLAMA_API_KEY skips the model steps; upstream still fails.
+    assert "id: llm" in workflow
+    assert '[ -n "$OLLAMA_API_KEY" ] || [ "$REPO_OWNER" = "gastownhall" ]' in workflow
+    assert "::notice::OLLAMA_API_KEY not set: LLM smoke skipped on this fork" in workflow
+    llm_if = "if: steps.subset.outputs.run_gate == 'true' && steps.llm.outputs.run_llm == 'true'"
+    for step in ("Validate Manifold Claude configuration", "Run supported-pack nightly inference gate"):
+        assert f"- name: {step}\n        {llm_if}\n" in workflow, step
+    assert 'test -n "$OLLAMA_API_KEY" || { echo "Missing OLLAMA_API_KEY GitHub secret"' in workflow
     assert "model-smoke)" in workflow
     assert "superpowers|compound-engineering|gstack|bmad)" in workflow
     assert "max-parallel: 2" in workflow
