@@ -280,8 +280,24 @@ jobs:
           scripts/install_bd_matching_gc.sh "$(go env GOPATH)/bin/gc" \
             .gascity-ci/.github/scripts/install-bd-archive.sh
 
-      - name: Validate Manifold Claude configuration
+      # Outside gastownhall there is no OLLAMA_API_KEY secret. Skip the steps
+      # that call the model instead of failing; the setup above still runs.
+      # gastownhall keeps failing on a missing key in the validation step.
+      - name: Decide LLM smoke
+        id: llm
         if: steps.subset.outputs.run_gate == 'true'
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ -n "$OLLAMA_API_KEY" ] || [ "$REPO_OWNER" = "gastownhall" ]; then
+            echo "run_llm=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::OLLAMA_API_KEY not set: LLM smoke skipped on this fork"
+            echo "run_llm=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate Manifold Claude configuration
+        if: steps.subset.outputs.run_gate == 'true' && steps.llm.outputs.run_llm == 'true'
         run: |
           test -n "$OLLAMA_API_KEY" || { echo "Missing OLLAMA_API_KEY GitHub secret" >&2; exit 1; }
           test -n "$ANTHROPIC_AUTH_TOKEN" || { echo "Missing MANIFOLD_AUTH_TOKEN GitHub secret" >&2; exit 1; }
@@ -299,7 +315,7 @@ jobs:
           printf 'GC_INFERENCE_EXPECTED_MODEL=%s\n' "$GC_INFERENCE_EXPECTED_MODEL"
 
       - name: Run supported-pack nightly inference gate
-        if: steps.subset.outputs.run_gate == 'true'
+        if: steps.subset.outputs.run_gate == 'true' && steps.llm.outputs.run_llm == 'true'
         env:
           GATE_TIMEOUT: ${{ github.event.inputs.timeout || matrix.gate_timeout }}
         run: |
@@ -311,7 +327,7 @@ jobs:
             --timeout "$GATE_TIMEOUT"
 
       - name: Upload inference gate diagnostics
-        if: always() && steps.subset.outputs.run_gate == 'true'
+        if: always() && steps.subset.outputs.run_gate == 'true' && steps.llm.outputs.run_llm == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: supported-pack-nightly-${{ matrix.pack }}-${{ matrix.gate }}
